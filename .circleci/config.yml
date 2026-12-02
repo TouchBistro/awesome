@@ -3,8 +3,16 @@ version: 2.1
 
 orbs:
   aws-cli: circleci/aws-cli@4.0
+  slack: circleci/slack@4.13.3
 
-cache_key: &cache_key awesome-20230530-{{ checksum "go.sum" }}
+parameters:
+  # Set to true by the "nightly-sdk-bump" scheduled trigger (or a manual run).
+  # Gating on a parameter works for both OAuth and GitHub App projects.
+  run-sdk-bump:
+    type: boolean
+    default: false
+
+cache_key: &cache_key awesome-20261202-{{ checksum "go.sum" }}
 
 executors:
   docker-go:
@@ -19,11 +27,14 @@ commands:
           name: Restore dep cache
           keys: 
             - *cache_key 
+  cache-save:
+    steps:
       - save_cache:
-          name: Save dep cache 
+          name: Save dep + build cache
           key: *cache_key
           paths: 
             - ~/go/pkg
+            - ~/.cache/go-build
   lint-test:
     steps:
       - run:
@@ -41,11 +52,14 @@ commands:
       - run:
           name: Run test
           command: go test ./...
-  codegen: 
+  build-clients:
     steps:
-      - run: 
-          name: Run go generate
-          command: go generate ./codegen/codegen.go
+      - run:
+          name: Compile every generated client
+          command: make build-clients
+      - run:
+          name: Test the client generator (offline)
+          command: make test-codegen
   build:
     steps: 
       - run: 
@@ -62,8 +76,29 @@ jobs:
       - checkout 
       - cache-setup
       - lint-test 
-      - codegen
+      - build-clients
       - build
+      - cache-save
+  sdk-bump:
+    executor: docker-go
+    steps:
+      - checkout
+      - cache-setup
+      - run:
+          name: Install gh CLI
+          command: |
+            command -v gh && exit 0
+            v=2.83.1
+            curl -fsSL "https://github.com/cli/cli/releases/download/v${v}/gh_${v}_linux_amd64.tar.gz" | tar -xz -C /tmp
+            sudo install /tmp/gh_${v}_linux_amd64/bin/gh /usr/local/bin/gh
+      - run:
+          name: Regenerate, bump, verify and publish the bot PR
+          command: DRY_RUN=0 ./scripts/sdk-bump.sh
+          no_output_timeout: 30m
+      - cache-save
+      - slack/notify:
+          event: fail
+          template: basic_fail_1
   release:
     executor: docker-go
     steps:
@@ -77,6 +112,8 @@ jobs:
           command: goreleaser release -f .circleci/goreleaser.yml
 workflows:
   build-test-release:
+    when:
+      not: << pipeline.parameters.run-sdk-bump >>
     jobs:
      - lint-build-test:
          context: org-global 
@@ -88,3 +125,10 @@ workflows:
            branches:
              only:
                - master
+  nightly-sdk-bump:
+    when: << pipeline.parameters.run-sdk-bump >>
+    jobs:
+      - sdk-bump:
+          context:
+            - org-global        # ECR image pull (AWS_IAM_ROLE)
+            - awesome-sdk-bump  # GH_TOKEN, SLACK_ACCESS_TOKEN, SLACK_DEFAULT_CHANNEL

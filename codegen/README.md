@@ -1,60 +1,88 @@
 ## codegen
 
-`codegen.go` is a code generation utilty to create the `client.go` files for all service packages, i.e 
-`github.com/aws-creds/provier/clients/_<service_name>`. These files contain the `Client()` builder functions which
-construct, cache & return  the respective AWS SDK clients. The `<service_name>` here represents the AWS SDK service 
-name as it is used by the [aws-sdk-go-v2](github.com/aws/aws-sdk-go-v2) module.
-
-The main objective for having auto-generation is to simplify the maintenance of AWS Client builder functions. Since 
-there are `244` services supported by the AWS SDK for Go v2 as of today, implementing & maintaining these builder 
-functions by hand is cumbersome. Also if a logic change is required, it will be a waste of time & error prone to do 
-that in all files.
+`codegen.go` generates the `client.go` file for every service package,
+`github.com/TouchBistro/awesome/clients/_<service_name>`, plus `internal/compat/compat.go`,
+which imports all of them. Each `client.go` has the `Client()`, `Must()`, `Delete()` and
+`Refresh()` functions that build, cache and return the matching
+[aws-sdk-go-v2](https://github.com/aws/aws-sdk-go-v2) client.
 
 <br>
 
-## Design 
-The `codegen` utility follows the 2 simple steps:
+## Design
 
-1. Use GitAPI to fetch the contents under the `github.com/aws/aws-sdk-go-v2/service` path. Each service supported by
-AWS SDK has a sub-directory (package) under this location. The `internal` directory is ignored as it is not a client. 
-Build a list of all services, by including and/or excluding the supplied list of services. see `include_services` 
-and `exclude_services` variables to include or exclude specific clients if desired.
-2. Create `/codegen/clients` sub-directory. For all services in the list from point 1, generate a `client.go` source 
-file using a text template `client_go_Tmpl` for each service under `codegen/clients/_<service_name>/` sub-direcotries.
+1. **Pick a release.** `SDK_REF` names an aws-sdk-go-v2 release tag (`release-YYYY-MM-DD`).
+   When it is empty, the newest `release-*` tag is used (`git ls-remote`).
+2. **List services.** A blob-less, no-checkout `git clone --depth=1` of that tag, then
+   `git ls-tree HEAD:service`. Each directory under `service/` is one service module.
+   `internal` is skipped. No GitHub API calls and no token needed.
+   `include_services` / `exclude_services` in `codegen.go` narrow the list.
+3. **Render.** Every file goes through `go/format` into a staging directory under the repo root.
+   Any error stops the run before existing output is touched.
+4. **Swap in.** `clients/` and `internal/compat/` are replaced, and the tag is written to
+   `codegen/.sdk-release`.
 
-.: `codegen.go` has `go:generate` directives to perform the following steps:
+The output is deterministic: no timestamps, sorted service list. Regenerating at the same tag
+changes nothing, so a diff only shows real changes (new or removed services, template edits).
 
-1. Clean any previously generated code in the `/codegen/clients` directory
-2. Run `go:generate` on `/codegen/codegen.go`
-3. Run `gofmt` on all generated files under `/codegent/clients/`
-4. Overwrite the existing files in the `clients` package with these new files.
+| Env var | Default | Meaning |
+|---|---|---|
+| `SDK_REF` | newest `release-*` tag | aws-sdk-go-v2 tag to generate from |
+| `SDK_REPO` | `https://github.com/aws/aws-sdk-go-v2.git` | git URL or path of the SDK repo |
+| `OUT_DIR` | `..` | repository root to write into |
 
 <br>
 
-## How to run 
-The `codegen` utility is not run automatically during `build` or `ci` steps. So we can control when these auto-generated source 
-files are to be updated.
+## How to run
 
-To manually run the `codegen` utility, follow the steps below:
-
-1. Pull latest code from the `master` branch
-2. Create a new feature branch 
-```
-% git checkout -b feat/update-clients
-```
-3. Change to the `codegen` sub-directory & run `make` or `go:generate`
-```
-% cd codegen
-% go generate codegen.go
-```
-4. If there are no errors reported, Three source files mentioned above will be updated.
-5. Switch to the repository's root directory & build the code.
 ```bash
-% go mod tidy
-% make clean build
+cd codegen
+go generate -tags codegen codegen.go                 # newest release
+SDK_REF=release-2026-12-02 go generate -tags codegen codegen.go   # pinned
 ```
-6. If successful, add & comit the changes & make a PR.
+
+Then bring `go.mod` in line with the generated clients and compile all of them:
+
+```bash
+cd ..
+go get github.com/aws/aws-sdk-go-v2@latest github.com/aws/aws-sdk-go-v2/config@latest \
+  github.com/aws/aws-sdk-go-v2/credentials@latest \
+  $(ls clients | sed 's|^_|github.com/aws/aws-sdk-go-v2/service/|; s|$|@latest|')
+go mod tidy
+go build -tags compat ./internal/compat
+make lint test-ci
 ```
-% git commit -am "updating aws service clients & builder methods"
-% git push -u origin feat/update-clients
+
+`go mod tidy` keeps every service module because `internal/compat` imports every client
+(tidy considers all build tags).
+
+Tests for the generator run offline against a local fake SDK repo:
+
+```bash
+make test-codegen
 ```
+
+<br>
+
+## Automated bump (CI)
+
+`scripts/sdk-bump.sh` (`make sdk-bump`) does the whole cycle: detect a new upstream release,
+regenerate, bump `go.mod` and open or update **one** PR on `bot/aws-sdk-bump`. It does not build
+or test anything itself: the PR's normal CI (lint, `build-clients`, tests) is the gate, and a red
+bot PR is not merged. Locally it is a dry run that prints the PR body; CI runs it with
+`DRY_RUN=0`.
+
+- Compared against `codegen/.sdk-release` on `origin/master`: until the PR is merged, every run
+  regenerates at the newest release and force-pushes the same branch.
+- An approved PR is left alone. A PR open longer than `STALE_DAYS` (14) fails the job (exit 3)
+  so Slack alerts. Watch the bot PR's checks: a red check there is how an incompatible SDK
+  release shows up.
+- Adding or removing a service, or a core minor-version change, writes `.circleci/tag.dat` with
+  the next minor version; otherwise the release is a patch. Removed services get the `breaking` label.
+
+CircleCI setup (one time):
+
+1. Context `awesome-sdk-bump` with `GH_TOKEN` (bot token: `contents:write`, `pull_requests:write`),
+   `SLACK_ACCESS_TOKEN`, `SLACK_DEFAULT_CHANNEL`. Restrict it to the bot's security group.
+2. Project Settings → Triggers: schedule `nightly-sdk-bump` on `master`, pipeline parameter
+   `run-sdk-bump: true`. Any manual pipeline run with that parameter does the same.
+3. Create the `breaking` label in the GitHub repo.

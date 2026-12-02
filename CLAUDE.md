@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**awesome** (AWS Config & Clients Provider for Go) is a lightweight wrapper on AWS SDK for Go v2 that eliminates boilerplate for AWS credential configuration and client initialization. It supports 386 auto-generated service client wrappers.
+**awesome** (AWS Config & Clients Provider for Go) is a lightweight wrapper on AWS SDK for Go v2 that eliminates boilerplate for AWS credential configuration and client initialization. It provides auto-generated wrappers for every aws-sdk-go-v2 service module.
 
 ## Commands
 
@@ -78,4 +78,4 @@ provider, err := providers.NewAssumeRoleCredsProvider(ctx, "prod",
 
 ## Code Generation
 
-The codegen tool (`codegen/codegen.go`) uses the GitHub API to fetch AWS SDK service package names and generates `client.go` files. Run it from the `codegen/` directory. The generated files follow a strict template — see `codegen/README.md` for details on include/exclude lists and the generation process.
+The codegen tool (`codegen/codegen.go`, build tag `codegen`) lists `service/` at one aws-sdk-go-v2 release tag via a blob-less git clone (`SDK_REF`, default newest `release-*`), generates `clients/_<svc>/client.go` and `internal/compat/compat.go`, and records the tag in `codegen/.sdk-release`. Run it from the `codegen/` directory with `go generate -tags codegen codegen.go`; compile all clients with `go build -tags compat ./internal/compat`; test the generator offline with `make test-codegen`. Bump end to end with `make sdk-bump` (dry run; see `scripts/sdk-bump.sh`). The generated files follow a strict template — see `codegen/README.md` for details on include/exclude lists and the generation process.

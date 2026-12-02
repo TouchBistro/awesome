@@ -1,190 +1,278 @@
 //go:build codegen
 
+// Command codegen generates the client wrapper packages under /clients and the
+// /internal/compat package that imports all of them.
+//
+// The service list comes from the `service/` directory of aws-sdk-go-v2 at one
+// release tag, read with a blob-less git clone (no GitHub API, no token).
+// Output is deterministic: the same tag always produces the same bytes.
+//
+// Environment:
+//
+//	SDK_REF   release tag to generate from, e.g. release-2026-11-30.
+//	          Empty: the newest `release-*` tag upstream.
+//	SDK_REPO  git URL or path of aws-sdk-go-v2. Default: the GitHub repo.
+//	OUT_DIR   repository root to write into. Default: `..` (run from /codegen).
 package main
 
 import (
-	"encoding/json"
+	"bytes"
 	"fmt"
-	"io/ioutil"
-	"net/http"
+	"go/format"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 	"text/template"
-	"time"
 )
 
-//go:generate echo "Removing old go source files..."
-//go:generate rm -rf ./clients
-//go:generate rm -rf ../clients
-
-//go:generate echo "Generating source files..."
 //go:generate go run codegen.go
 
-//go:generate echo "Running gofmt on source files..."
-//go:generate gofmt -s -w .
-
-//go:generate echo "Moving source files to repository root"
-//go:generate mv -f clients/ ../
+const (
+	defaultSDKRepo = "https://github.com/aws/aws-sdk-go-v2.git"
+	releasePrefix  = "release-"
+	// sdkReleaseFile records the SDK release tag the clients were generated from,
+	// relative to OUT_DIR.
+	sdkReleaseFile = "codegen/.sdk-release"
+)
 
 // add list of AWS service names to include in the code generation
 // if empty, include everything
 var include_services = []string{}
 
-// add list of AWS servic names to exclude in the code generation
+// add list of AWS service names to exclude in the code generation
 // if empty, exclude nothing
 var exclude_services = []string{"internal"}
 
-// set simple datastructure over
-type set map[string]struct{}
-
-func (s set) add(member string) {
-	s[member] = struct{}{}
+type config struct {
+	repo   string // SDK_REPO
+	ref    string // SDK_REF; empty means latest release tag
+	outDir string // OUT_DIR
 }
 
-func (s set) contains(member string) bool {
-	_, ok := s[member]
-	return ok
+func main() {
+	cfg := config{
+		repo:   envOr("SDK_REPO", defaultSDKRepo),
+		ref:    os.Getenv("SDK_REF"),
+		outDir: envOr("OUT_DIR", ".."),
+	}
+	ref, n, err := run(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "codegen failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("generated %d clients from aws-sdk-go-v2 %s\n", n, ref)
 }
 
-func (s set) remove(member string) {
-	delete(s, member)
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
 }
 
-func (s set) empty() bool {
-	return len(s) == 0
-}
-
-// GitResponse
-type GitResponse struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-}
-
-// fetchServicesList uses github API to GET the'repos/OWNER/REPO/contents/PATH' response to
-// build a list of sub-directories under aws/aws-sdk-go-v2/service path.
-// //github API reference: https://docs.github.com/en/rest/repos/contents?apiVersion=2022-11-28
-func fetchServicesList(owner, repo, path string) ([]string, error) {
-
-	// build include map
-	// service names in this set to be included only...
-	include := make(set)
-	for _, i := range include_services {
-		include.add(i)
+// run resolves the ref, lists services, renders all files into a staging dir
+// and only then replaces the previous output. On error nothing is changed.
+func run(cfg config) (ref string, count int, err error) {
+	ref = cfg.ref
+	if ref == "" {
+		if ref, err = latestRelease(cfg.repo); err != nil {
+			return "", 0, err
+		}
+	}
+	all, err := listServices(cfg.repo, ref)
+	if err != nil {
+		return "", 0, err
+	}
+	services := filterServices(all, include_services, exclude_services)
+	if len(services) == 0 {
+		return "", 0, fmt.Errorf("no services found under service/ at %s", ref)
 	}
 
-	// build exclude map
-	// service names in this list must be excluded..
-	exclude := make(set)
-	for _, i := range exclude_services {
-		exclude.add(i)
+	staging, err := os.MkdirTemp(cfg.outDir, ".codegen-*")
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = os.RemoveAll(staging) }()
+
+	for _, svc := range services {
+		src, err := render(clientTmpl, clientData{Package: svc, Services: []string{svc}})
+		if err != nil {
+			return "", 0, fmt.Errorf("render client %s: %w", svc, err)
+		}
+		if err := writeFile(filepath.Join(staging, "clients", "_"+svc, "client.go"), src); err != nil {
+			return "", 0, err
+		}
+	}
+	src, err := render(compatTmpl, services)
+	if err != nil {
+		return "", 0, fmt.Errorf("render compat: %w", err)
+	}
+	if err := writeFile(filepath.Join(staging, "internal", "compat", "compat.go"), src); err != nil {
+		return "", 0, err
+	}
+	if err := writeFile(filepath.Join(staging, "sdk-release"), []byte(ref+"\n")); err != nil {
+		return "", 0, err
 	}
 
-	url := fmt.Sprintf("https://api.github.com/repos/%v/%v/contents/%v", owner, repo, path)
-	response, err := http.Get(url)
+	// swap in the new output
+	for _, dir := range []string{"clients", filepath.Join("internal", "compat")} {
+		dst := filepath.Join(cfg.outDir, dir)
+		if err := os.RemoveAll(dst); err != nil {
+			return "", 0, err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return "", 0, err
+		}
+		if err := os.Rename(filepath.Join(staging, dir), dst); err != nil {
+			return "", 0, err
+		}
+	}
+	if err := os.Rename(filepath.Join(staging, "sdk-release"), filepath.Join(cfg.outDir, sdkReleaseFile)); err != nil {
+		return "", 0, err
+	}
+	return ref, len(services), nil
+}
+
+// latestRelease returns the newest `release-YYYY-MM-DD*` tag in repo.
+func latestRelease(repo string) (string, error) {
+	out, err := git("", "ls-remote", "--tags", "--refs", repo, releasePrefix+"*")
+	if err != nil {
+		return "", err
+	}
+	var tags []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		if tag := strings.TrimPrefix(fields[1], "refs/tags/"); strings.HasPrefix(tag, releasePrefix) {
+			tags = append(tags, tag)
+		}
+	}
+	if len(tags) == 0 {
+		return "", fmt.Errorf("no %s* tags found in %s", releasePrefix, repo)
+	}
+	sort.Strings(tags) // release-YYYY-MM-DD sorts by date
+	return tags[len(tags)-1], nil
+}
+
+// listServices returns the directory names under service/ at ref. It clones
+// without blobs or checkout, so only commit and tree objects are fetched.
+func listServices(repo, ref string) ([]string, error) {
+	tmp, err := os.MkdirTemp("", "aws-sdk-go-v2-*")
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = os.RemoveAll(tmp) }()
 
-	defer response.Body.Close()
-	bytes, err := ioutil.ReadAll(response.Body)
-
-	var resp []GitResponse
-	err = json.Unmarshal(bytes, &resp)
+	if _, err := git("", "clone", "--quiet", "--depth=1", "--filter=blob:none", "--no-checkout",
+		"--branch", ref, repo, tmp); err != nil {
+		return nil, err
+	}
+	out, err := git(tmp, "ls-tree", "-d", "--name-only", "HEAD:service")
 	if err != nil {
 		return nil, err
 	}
-
-	contents := make([]string, 0)
-	for _, r := range resp {
-		// if the includes list is empty OR this service is part of the list OR
-		if include.empty() || include.contains(r.Name) {
-			if exclude.empty() || !exclude.contains(r.Name) {
-				contents = append(contents, r.Name)
-			}
+	var dirs []string
+	for _, d := range strings.Split(strings.TrimSpace(out), "\n") {
+		if d != "" {
+			dirs = append(dirs, d)
 		}
 	}
-
-	return contents, nil
+	return dirs, nil
 }
 
-// generateClients_go generates the clients.go
-func generateClients_go(prefix, owner, repo, path string, services []string) error {
-
-	// create the path /clients/_<service>
-	relativePath := filepath.Join(".", "clients", fmt.Sprintf("_%v", prefix))
-	err := createIfNotExists(relativePath)
-	if err != nil {
-		fmt.Println(fmt.Sprintf("error checking or creating sub-dir %v", relativePath))
-		return err
+func filterServices(all, include, exclude []string) []string {
+	in := make(map[string]bool, len(include))
+	for _, s := range include {
+		in[s] = true
 	}
-
-	// create files /clients/_<service>/client.go
-	f, err := os.Create(filepath.Join(relativePath, "client.go"))
-	if err != nil {
-		return err
+	ex := make(map[string]bool, len(exclude))
+	for _, s := range exclude {
+		ex[s] = true
 	}
-	defer f.Close()
-
-	clients_go_Tmpl.Execute(f, TemplateData{
-		GeneratedAt: timeStr(),
-		Package:     prefix,
-		Owner:       owner,
-		Repo:        repo,
-		Path:        path,
-		Services:    services,
-	})
-
-	return nil
-}
-
-// timeStr returns the current timestamp as string
-func timeStr() string {
-	return time.Now().Format("2006-01-02 15:04:05")
-}
-
-// createIfNotExists checks if the dir exists, else create
-func createIfNotExists(dir string) error {
-	_, err := os.Stat(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			fmt.Println(fmt.Sprintf("Creating directory %v", dir))
-			err := os.Mkdir(dir, 0777)
-			if err != nil {
-				return err
-			}
-		} else {
-			return err
+	var out []string
+	for _, s := range all {
+		if (len(in) == 0 || in[s]) && !ex[s] {
+			out = append(out, s)
 		}
-	} else {
-		fmt.Println(fmt.Sprintf("Directory exists: %v", dir))
 	}
-	return nil
+	sort.Strings(out)
+	return out
 }
 
-type TemplateData struct {
-	GeneratedAt string
-	Package     string
-	Owner       string
-	Repo        string
-	Path        string
-	Services    []string
+func git(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
 }
 
-type formatPackageNameFunc func(string) string
+func render(t *template.Template, data any) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, data); err != nil {
+		return nil, err
+	}
+	src, err := format.Source(buf.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("gofmt: %w", err)
+	}
+	return src, nil
+}
 
-var formatPackageName formatPackageNameFunc = func(name string) string {
+func writeFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
+type clientData struct {
+	Package  string
+	Services []string
+}
+
+var formatPackageName = func(name string) string {
 	return fmt.Sprintf("_%v", name)
 }
 
-var clients_go_Tmpl = template.Must(template.New("client").Funcs(template.FuncMap{
+var compatTmpl = template.Must(template.New("compat").Funcs(template.FuncMap{
+	"formatPackageName": formatPackageName,
+}).Parse(`// AUTO-GENERATED CODE - DO NOT EDIT
+// See instructions under /codegen/README.md
+
+//go:build compat
+
+// Package compat imports every generated client so that CI can compile all of
+// them against the pinned go.mod:
+//
+//	go build -tags compat ./internal/compat
+//
+// It also keeps every service module required in go.mod when running
+// go mod tidy. Nothing else may import this package.
+package compat
+
+import (
+{{- range . }}
+	_ "github.com/TouchBistro/awesome/clients/{{ formatPackageName . }}"
+{{- end }}
+)
+`))
+
+var clientTmpl = template.Must(template.New("client").Funcs(template.FuncMap{
 	"formatPackageName": formatPackageName,
 }).Parse(`
 // AUTO-GENERATED CODE - DO NOT EDIT
 // See instructions under /codegen/README.md
-// GENERATED ON {{ .GeneratedAt }}
 
-// Package {{ formatPackageName .Package }} provides AWS client management functions for the {{ .Package }} 
-// AWS service. 
+// Package {{ formatPackageName .Package }} provides AWS client management functions for the {{ .Package }}
+// AWS service.
 //
 // The Client() is a wrapper on {{ .Package }}.NewFromConfig(), which creates & caches
 // the client.
@@ -221,7 +309,7 @@ func Client(provider providers.CredsProvider, optFns ...func(*{{ $svc }}.Options
 	return client.(*{{ $svc }}.Client), nil
 }
 
-// Must wraps the _{{ $svc }}.Client( ) function & panics if a non-nil error is returned. 
+// Must wraps the _{{ $svc }}.Client( ) function & panics if a non-nil error is returned.
 func Must(provider providers.CredsProvider, optFns ...func(*{{ $svc }}.Options)) *{{ $svc }}.Client {
 
 	client, err := Client(provider,optFns...)
@@ -258,33 +346,3 @@ func Refresh(provider providers.CredsProvider, optFns ...func(*{{ $svc }}.Option
 
 {{ end }}
 `))
-
-func main() {
-	owner := "aws"
-	repo := "aws-sdk-go-v2"
-	path := "service"
-
-	contents, err := fetchServicesList(owner, repo, path)
-	if err != nil {
-		fmt.Println("Error fetching list of services from aws-go-sdk-v2 SDK")
-		fmt.Errorf("Root cause:\n%v", err.Error())
-		os.Exit(1)
-	}
-
-	//create clients sub-directory
-	err = createIfNotExists(filepath.Join(".", "clients"))
-	if err != nil {
-		fmt.Println(fmt.Sprintf("Error checking or creating sub-dir clients"))
-		os.Exit(1)
-	}
-
-	for _, content := range contents {
-		contentsSubset := []string{content}
-		if len(contentsSubset) > 0 {
-			err := generateClients_go(content, owner, repo, path, contentsSubset)
-			if err != nil {
-				fmt.Println(fmt.Sprintf("Error generating client.go for %v", path))
-			}
-		}
-	}
-}

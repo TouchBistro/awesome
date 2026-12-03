@@ -99,6 +99,7 @@ jobs:
       - slack/notify:
           event: fail
           template: basic_fail_1
+          channel: C028EPX7UN7  # #checkr-devops; overrides org-global's SLACK_DEFAULT_CHANNEL
   release:
     executor: docker-go
     steps:
@@ -130,5 +131,4 @@ workflows:
     jobs:
       - sdk-bump:
           context:
-            - org-global        # ECR image pull (AWS_IAM_ROLE)
-            - awesome-sdk-bump  # GH_TOKEN, SLACK_ACCESS_TOKEN, SLACK_DEFAULT_CHANNEL
+            - org-global  # AWS_IAM_ROLE (ECR pull), GH_TOKEN (gh pr create/edit), SLACK_ACCESS_TOKEN

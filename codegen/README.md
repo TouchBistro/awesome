@@ -81,8 +81,11 @@ bot PR is not merged. Locally it is a dry run that prints the PR body; CI runs i
 
 CircleCI setup (one time):
 
-1. Context `awesome-sdk-bump` with `GH_TOKEN` (bot token: `contents:write`, `pull_requests:write`),
-   `SLACK_ACCESS_TOKEN`, `SLACK_DEFAULT_CHANNEL`. Restrict it to the bot's security group.
+1. Secrets come from the `org-global` context: `GH_TOKEN` (needs contents, pull requests and
+   issues write on this repo) and `SLACK_ACCESS_TOKEN` (the CircleCI Slack bot). Failures post to
+   #checkr-devops (`channel:` on the `slack/notify` step); invite the bot to that channel.
+   A run that opens or updates the bot PR also posts "New awesome bump PR: <tag>" there;
+   no-op runs post nothing.
 2. Project Settings → Triggers: schedule `nightly-sdk-bump` on `master`, pipeline parameter
    `run-sdk-bump: true`. Any manual pipeline run with that parameter does the same.
 3. Create the `breaking` label in the GitHub repo.

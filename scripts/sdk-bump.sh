@@ -21,6 +21,8 @@
 #   GH_TOKEN           required when DRY_RUN=0 (gh CLI)
 #   SKIP_FETCH=1       do not fetch origin (local testing)
 #   STALE_DAYS         fail the run when the bot PR is older than this (default 14)
+#   SDK_BUMP_RESULT    file to write `export SDK_BUMP_*=...` lines to when a PR was opened or
+#                      updated (not written on a no-op); CI posts a Slack message from it
 #
 # Exit codes: 0 ok / nothing to do, 1 error, 3 bot PR is stale (needs a human).
 set -euo pipefail
@@ -195,11 +197,22 @@ git push --quiet --force-with-lease="$BOT_BRANCH:${remote_sha}" origin "HEAD:ref
 title="chore: bump aws-sdk-go-v2 to $tag"
 if [ -n "$pr" ] && [ "$(jq -r .state <<<"$pr")" = OPEN ]; then
 	gh pr edit "$BOT_BRANCH" --title "$title" --body "$body"
+	action=updated
 else
 	gh pr create --base master --head "$BOT_BRANCH" --title "$title" --body "$body"
+	action=opened
 fi
 if [ -n "$removed" ]; then
 	gh pr edit "$BOT_BRANCH" --add-label breaking || log "could not add 'breaking' label (does it exist?)"
 fi
-log "published $(gh pr view "$BOT_BRANCH" --json url -q .url)"
+pr_url=$(gh pr view "$BOT_BRANCH" --json url -q .url)
+log "published ($action) $pr_url"
+
+# Only written when the run changed something; CI uses it to decide whether to post to Slack.
+if [ -n "${SDK_BUMP_RESULT:-}" ]; then
+	cat >"$SDK_BUMP_RESULT" <<EOF
+export SDK_BUMP_TAG=$tag
+export SDK_BUMP_PR_URL=$pr_url
+EOF
+fi
 check_stale

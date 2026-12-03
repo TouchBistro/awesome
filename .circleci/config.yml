@@ -92,13 +92,37 @@ jobs:
             curl -fsSL "https://github.com/cli/cli/releases/download/v${v}/gh_${v}_linux_amd64.tar.gz" | tar -xz -C /tmp
             sudo install /tmp/gh_${v}_linux_amd64/bin/gh /usr/local/bin/gh
       - run:
-          name: Regenerate, bump, verify and publish the bot PR
-          command: DRY_RUN=0 ./scripts/sdk-bump.sh
+          name: Regenerate, bump and publish the bot PR
+          command: DRY_RUN=0 SDK_BUMP_RESULT=/tmp/sdk-bump.env ./scripts/sdk-bump.sh
           no_output_timeout: 30m
       - cache-save
       - slack/notify:
           event: fail
           template: basic_fail_1
+          channel: C028EPX7UN7  # #checkr-devops; overrides org-global's SLACK_DEFAULT_CHANNEL
+      - run:
+          name: Stop here on a no-op (nothing to announce)
+          command: |
+            if [ ! -f /tmp/sdk-bump.env ]; then
+              echo "no PR opened or updated; skipping Slack message"
+              circleci-agent step halt
+            fi
+            cat /tmp/sdk-bump.env >> "$BASH_ENV"
+      - slack/notify:
+          event: pass
+          channel: C028EPX7UN7
+          custom: |
+            {
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "New awesome bump PR: <${SDK_BUMP_PR_URL}|${SDK_BUMP_TAG}>"
+                  }
+                }
+              ]
+            }
   release:
     executor: docker-go
     steps:
@@ -130,5 +154,4 @@ workflows:
     jobs:
       - sdk-bump:
           context:
-            - org-global        # ECR image pull (AWS_IAM_ROLE)
-            - awesome-sdk-bump  # GH_TOKEN, SLACK_ACCESS_TOKEN, SLACK_DEFAULT_CHANNEL
+            - org-global  # AWS_IAM_ROLE (ECR pull), GH_TOKEN (gh pr create/edit), SLACK_ACCESS_TOKEN

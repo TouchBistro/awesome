@@ -2,5 +2,5 @@
 
 # Run codegen to recreate client wrapper code
 codegen:
-	go generate codegen.go
+	go generate -tags codegen codegen.go
 .PHONY: codegen

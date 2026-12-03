@@ -22,12 +22,24 @@ package. This is done using the `codegen` auto-generator. More details on it [he
 - **A new AWS service needs to be added** — if a service is missing from `clients/` or has been added to the AWS SDK since the last generation, run codegen to pick it up.
 - **An AWS service package is renamed or removed** — the codegen fetches the current service list from the AWS SDK; re-running it will reconcile any renames or removals.
 
-To regenerate:
+To regenerate, see [codegen/README.md](./codegen/README.md#how-to-run):
 ```bash
-cd codegen && go generate codegen.go
+cd codegen && go generate -tags codegen codegen.go
 ```
 
-CI does not regenerate client code automatically. It trusts what is committed and validates it via `make build`, `make lint`, and `make test`. It is the contributor's responsibility to run codegen locally and include the updated `clients/` files in the same PR as the change that triggered the regeneration.
+PR builds do not regenerate client code (only the nightly `sdk-bump` job does, on its own bot branch). They trust what is committed and compile every client with
+`go build -tags compat ./internal/compat`, plus `make build`, `make lint` and `make test`. It is the
+contributor's responsibility to run codegen locally and include the updated `clients/`,
+`internal/compat/` and `codegen/.sdk-release` files in the same PR as the change that triggered
+the regeneration.
+
+**Import rules (keep apps' binaries small):**
+
+- The root package, `providers/` and `init/` must never import `clients/_*`.
+- Only `internal/compat`, behind its `compat` build tag, may import all clients.
+
+An app that imports `clients/_s3` compiles only the s3 service module (plus the SDK core),
+no matter how many service modules `go.mod` requires.
 
 Features or extensions in any other areas, especially the ones that are not backward compatible
 will not be considered. 

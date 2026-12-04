@@ -81,11 +81,22 @@ bot PR is not merged. Locally it is a dry run that prints the PR body; CI runs i
 
 CircleCI setup (one time):
 
-1. Secrets come from the `org-global` context: `GH_TOKEN` (needs contents, pull requests and
-   issues write on this repo) and `SLACK_ACCESS_TOKEN` (the CircleCI Slack bot). Failures post to
-   #checkr-devops (`channel:` on the `slack/notify` step); invite the bot to that channel.
-   A run that opens or updates the bot PR also posts "New awesome bump PR: <tag>" there;
-   no-op runs post nothing.
-2. Project Settings → Triggers: schedule `nightly-sdk-bump` on `master`, pipeline parameter
+1. GitHub App (the bot's identity; no long-lived GitHub token is stored):
+   - GitHub → TouchBistro org settings → Developer settings → GitHub Apps → New GitHub App.
+     Name e.g. `awesome-sdk-bump`; Homepage URL = this repo; Webhook: untick Active.
+   - Repository permissions: Contents **read & write**, Pull requests **read & write**,
+     Issues **read & write** (labels), Metadata read-only. No account permissions, no events.
+   - "Only on this account". Create, then note the **App ID** and generate a **private key**.
+   - Install App → TouchBistro → Only select repositories → `awesome`.
+2. CircleCI context `awesome-sdk-bump` (Organization Settings → Contexts), restricted to this
+   project: `GH_APP_ID` = App ID, `GH_APP_PRIVATE_KEY` = the `.pem` base64-encoded on one line
+   (`base64 < key.pem | tr -d '\n'`). Delete the local `.pem` afterwards.
+   `scripts/gh-app-token.sh` turns these into a 1-hour token for this repo on each run;
+   commits and PRs show as `awesome-sdk-bump[bot]`.
+3. Slack: `SLACK_ACCESS_TOKEN` (CircleCI Slack bot) from `org-global`; invite the bot to
+   #checkr-devops. Messages, one line each, nothing on no-op runs:
+   - "New awesome bump PR: <tag>" when a run opens or updates the PR
+   - ":red_circle: awesome sdk-bump failed: <job link>" when a run fails (incl. stale PR, exit 3)
+4. Project Settings → Triggers: schedule `nightly-sdk-bump` on `master`, pipeline parameter
    `run-sdk-bump: true`. Any manual pipeline run with that parameter does the same.
-3. Create the `breaking` label in the GitHub repo.
+5. Create the `breaking` label in the GitHub repo.

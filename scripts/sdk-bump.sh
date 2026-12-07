@@ -7,7 +7,7 @@
 #   detect   newest release-* tag upstream == codegen/.sdk-release on $BASE_REF  -> exit 0
 #   generate codegen at that tag
 #   bump     go get core/config/credentials + every service @latest; go mod tidy
-#   diff     unchanged vs origin/$BOT_BRANCH -> exit 0; PR approved -> exit 0
+#   diff     unchanged vs origin/$BOT_BRANCH with an open PR -> exit 0; PR approved -> exit 0
 #   publish  commit to $BOT_BRANCH, push --force-with-lease, gh pr create|edit
 #
 # It does not build or test: the PR's own CI (lint, build-clients, tests) is the gate,
@@ -180,7 +180,10 @@ fi
 
 remote_sha=$(git rev-parse --quiet --verify "origin/$BOT_BRANCH" || true)
 git add -A
-if [ -n "$remote_sha" ] && git diff --cached --quiet "$remote_sha" --; then
+# Same tree already pushed: done, unless no PR is open for it (an earlier run pushed but failed
+# to open the PR) -- then fall through and publish again so the PR gets created.
+if [ -n "$remote_sha" ] && git diff --cached --quiet "$remote_sha" -- &&
+	[ -n "$pr" ] && [ "$(jq -r .state <<<"$pr")" = OPEN ]; then
 	log "no change vs origin/$BOT_BRANCH"
 	# the tree was clean when we started (checked above); put it back
 	git reset --quiet --hard && git clean --quiet -fd

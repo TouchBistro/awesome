@@ -21,8 +21,8 @@
 #   GH_TOKEN           required when DRY_RUN=0 (gh CLI)
 #   SKIP_FETCH=1       do not fetch origin (local testing)
 #   STALE_DAYS         fail the run when the bot PR is older than this (default 14)
-#   SDK_BUMP_RESULT    file to write `export SDK_BUMP_*=...` lines to when a PR was opened or
-#                      updated (not written on a no-op); CI posts a Slack message from it
+#   SDK_BUMP_RESULT    file to append `tag=...` / `pr_url=...` to when a PR was opened or updated
+#                      (not on a no-op); CI passes $GITHUB_OUTPUT and posts to Slack from it
 #
 # Exit codes: 0 ok / nothing to do, 1 error, 3 bot PR is stale (needs a human).
 set -euo pipefail
@@ -210,9 +210,6 @@ log "published ($action) $pr_url"
 
 # Only written when the run changed something; CI uses it to decide whether to post to Slack.
 if [ -n "${SDK_BUMP_RESULT:-}" ]; then
-	cat >"$SDK_BUMP_RESULT" <<EOF
-export SDK_BUMP_TAG=$tag
-export SDK_BUMP_PR_URL=$pr_url
-EOF
+	printf 'tag=%s\npr_url=%s\n' "$tag" "$pr_url" >>"$SDK_BUMP_RESULT"
 fi
 check_stale

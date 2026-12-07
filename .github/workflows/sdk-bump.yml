@@ -1,0 +1,65 @@
+# Nightly aws-sdk-go-v2 bump (DEVOPS-9288): regenerate clients, bump go.mod, open or update
+# one PR on bot/aws-sdk-bump. Uses the run's own GITHUB_TOKEN (expires with the job), so there
+# is no GitHub token or App key to store. The bot PR's CircleCI build is the gate; see
+# codegen/README.md.
+name: sdk-bump
+
+on:
+  schedule:
+    - cron: "0 8 * * *" # 08:00 UTC daily
+  workflow_dispatch: {}
+
+permissions:
+  contents: write      # push bot/aws-sdk-bump
+  pull-requests: write # gh pr create/edit
+  issues: write        # 'breaking' label
+
+concurrency:
+  group: sdk-bump
+  cancel-in-progress: false
+
+jobs:
+  sdk-bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0 # tags (next release version) and origin/bot/aws-sdk-bump
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Regenerate, bump and publish the bot PR
+        id: bump
+        env:
+          DRY_RUN: "0"
+          SKIP_FETCH: "1" # checkout just fetched; a re-fetch could race a merge to master
+          GH_TOKEN: ${{ github.token }}
+          BOT_GIT_NAME: github-actions[bot]
+          BOT_GIT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: SDK_BUMP_RESULT="$GITHUB_OUTPUT" ./scripts/sdk-bump.sh
+
+      # Slack: one line, only when a PR was opened/updated or the run failed. No-op nights are silent.
+      - name: Announce new bump PR
+        id: announce
+        if: success() && steps.bump.outputs.pr_url != ''
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          TEXT: "New awesome bump PR: <${{ steps.bump.outputs.pr_url }}|${{ steps.bump.outputs.tag }}>"
+        run: |
+          jq -n --arg text "$TEXT" '{text: $text}' |
+            curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL"
+
+      - name: Announce failure
+        # not when only the Slack post above failed: the PR itself was published
+        if: failure() && steps.announce.outcome != 'failure'
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          TEXT: ":red_circle: awesome sdk-bump failed: <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|run ${{ github.run_number }}>"
+        run: |
+          jq -n --arg text "$TEXT" '{text: $text}' |
+            curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL"

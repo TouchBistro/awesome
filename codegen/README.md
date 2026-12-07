@@ -68,8 +68,8 @@ make test-codegen
 `scripts/sdk-bump.sh` (`make sdk-bump`) does the whole cycle: detect a new upstream release,
 regenerate, bump `go.mod` and open or update **one** PR on `bot/aws-sdk-bump`. It does not build
 or test anything itself: the PR's normal CI (lint, `build-clients`, tests) is the gate, and a red
-bot PR is not merged. Locally it is a dry run that prints the PR body; CI runs it with
-`DRY_RUN=0`.
+bot PR is not merged. Locally it is a dry run that prints the PR body; the GitHub Actions
+workflow `.github/workflows/sdk-bump.yml` runs it nightly (08:00 UTC) with `DRY_RUN=0`.
 
 - Compared against `codegen/.sdk-release` on `origin/master`: until the PR is merged, every run
   regenerates at the newest release and force-pushes the same branch.
@@ -79,24 +79,23 @@ bot PR is not merged. Locally it is a dry run that prints the PR body; CI runs i
 - Adding or removing a service, or a core minor-version change, writes `.circleci/tag.dat` with
   the next minor version; otherwise the release is a patch. Removed services get the `breaking` label.
 
-CircleCI setup (one time):
+The workflow pushes and opens the PR with the run's own `GITHUB_TOKEN` (commits show as
+`github-actions[bot]`); no GitHub token is stored. A push made with `GITHUB_TOKEN` does not start
+other GitHub Actions workflows, but CircleCI still builds the bot branch as usual.
 
-1. GitHub App (the bot's identity; no long-lived GitHub token is stored):
-   - GitHub → TouchBistro org settings → Developer settings → GitHub Apps → New GitHub App.
-     Name e.g. `awesome-sdk-bump`; Homepage URL = this repo; Webhook: untick Active.
-   - Repository permissions: Contents **read & write**, Pull requests **read & write**,
-     Issues **read & write** (labels), Metadata read-only. No account permissions, no events.
-   - "Only on this account". Create, then note the **App ID** and generate a **private key**.
-   - Install App → TouchBistro → Only select repositories → `awesome`.
-2. CircleCI context `awesome-sdk-bump` (Organization Settings → Contexts), restricted to this
-   project: `GH_APP_ID` = App ID, `GH_APP_PRIVATE_KEY` = the `.pem` base64-encoded on one line
-   (`base64 < key.pem | tr -d '\n'`). Delete the local `.pem` afterwards.
-   `scripts/gh-app-token.sh` turns these into a 1-hour token for this repo on each run;
-   commits and PRs show as `awesome-sdk-bump[bot]`.
-3. Slack: `SLACK_ACCESS_TOKEN` (CircleCI Slack bot) from `org-global`; invite the bot to
-   #checkr-devops. Messages, one line each, nothing on no-op runs:
+GitHub setup (one time, repo admin):
+
+1. Settings → Actions → General:
+   - Actions permissions: allow actions (at least `actions/checkout` and `actions/setup-go`).
+   - Workflow permissions: tick **Allow GitHub Actions to create and approve pull requests**.
+2. Settings → Secrets and variables → Actions → new repository secret `SLACK_WEBHOOK_URL`:
+   a Slack incoming webhook for #checkr-devops. Messages, one line each, nothing on no-op runs:
    - "New awesome bump PR: <tag>" when a run opens or updates the PR
-   - ":red_circle: awesome sdk-bump failed: <job link>" when a run fails (incl. stale PR, exit 3)
-4. Project Settings → Triggers: schedule `nightly-sdk-bump` on `master`, pipeline parameter
-   `run-sdk-bump: true`. Any manual pipeline run with that parameter does the same.
-5. Create the `breaking` label in the GitHub repo.
+   - ":red_circle: awesome sdk-bump failed: <run link>" when a run fails (incl. stale PR, exit 3)
+3. The `breaking` label exists in the repo.
+4. Run it by hand: Actions → sdk-bump → Run workflow (only once the workflow is on `master`).
+5. CircleCI: delete the old `nightly-sdk-bump` scheduled trigger (it passes `run-sdk-bump`, which
+   the config no longer declares, so every triggered pipeline would fail).
+
+GitHub disables scheduled workflows after 60 days without repository activity; re-enable it
+from the Actions tab if that happens.

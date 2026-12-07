@@ -68,8 +68,8 @@ make test-codegen
 `scripts/sdk-bump.sh` (`make sdk-bump`) does the whole cycle: detect a new upstream release,
 regenerate, bump `go.mod` and open or update **one** PR on `bot/aws-sdk-bump`. It does not build
 or test anything itself: the PR's normal CI (lint, `build-clients`, tests) is the gate, and a red
-bot PR is not merged. Locally it is a dry run that prints the PR body; CI runs it with
-`DRY_RUN=0`.
+bot PR is not merged. Locally it is a dry run that prints the PR body; the GitHub Actions
+workflow `.github/workflows/sdk-bump.yml` runs it nightly (08:00 UTC) with `DRY_RUN=0`.
 
 - Compared against `codegen/.sdk-release` on `origin/master`: until the PR is merged, every run
   regenerates at the newest release and force-pushes the same branch.
@@ -79,13 +79,26 @@ bot PR is not merged. Locally it is a dry run that prints the PR body; CI runs i
 - Adding or removing a service, or a core minor-version change, writes `.circleci/tag.dat` with
   the next minor version; otherwise the release is a patch. Removed services get the `breaking` label.
 
-CircleCI setup (one time):
+The workflow pushes and opens the PR with the run's own `GITHUB_TOKEN` (commits show as
+`github-actions[bot]`); no GitHub token is stored. A push made with `GITHUB_TOKEN` does not start
+other GitHub Actions workflows, but CircleCI still builds the bot branch as usual.
 
-1. Secrets come from the `org-global` context: `GH_TOKEN` (needs contents, pull requests and
-   issues write on this repo) and `SLACK_ACCESS_TOKEN` (the CircleCI Slack bot). Failures post to
-   #checkr-devops (`channel:` on the `slack/notify` step); invite the bot to that channel.
-   A run that opens or updates the bot PR also posts "New awesome bump PR: <tag>" there;
-   no-op runs post nothing.
-2. Project Settings → Triggers: schedule `nightly-sdk-bump` on `master`, pipeline parameter
-   `run-sdk-bump: true`. Any manual pipeline run with that parameter does the same.
-3. Create the `breaking` label in the GitHub repo.
+GitHub setup (one time, repo admin):
+
+1. Settings → Actions → General:
+   - Actions permissions: allow actions (at least `actions/checkout` and `actions/setup-go`).
+   - Workflow permissions: tick **Allow GitHub Actions to create and approve pull requests**.
+2. Settings → Secrets and variables → Actions → new repository secret `SLACK_BOT_TOKEN`: the
+   **checkr** Slack bot token (`xoxb-…`), the same token kitchensink posts with
+   (`SLACK_AUTHORIZATION` in AWS Secrets Manager, see `infrastructure-lambda-fns`). When that
+   token is rotated, update this secret too. `scripts/slack-post.sh` posts to #checkr-devops
+   (`C028EPX7UN7`) with `chat.postMessage`. Messages, one line each, nothing on no-op runs:
+   - "New awesome bump PR: <tag>" when a run opens or updates the PR
+   - ":red_circle: awesome sdk-bump failed: <run link>" when a run fails (incl. stale PR, exit 3)
+3. The `breaking` label exists in the repo.
+4. Run it by hand: Actions → sdk-bump → Run workflow (only once the workflow is on `master`).
+5. CircleCI: delete the old `nightly-sdk-bump` scheduled trigger (it passes `run-sdk-bump`, which
+   the config no longer declares, so every triggered pipeline would fail).
+
+GitHub disables scheduled workflows after 60 days without repository activity; re-enable it
+from the Actions tab if that happens.

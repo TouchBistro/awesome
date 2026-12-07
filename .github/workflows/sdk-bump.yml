@@ -14,6 +14,9 @@ permissions:
   pull-requests: write # gh pr create/edit
   issues: write        # 'breaking' label
 
+env:
+  SLACK_CHANNEL: C028EPX7UN7 # #checkr-devops
+
 concurrency:
   group: sdk-bump
   cancel-in-progress: false
@@ -43,23 +46,20 @@ jobs:
           BOT_GIT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: SDK_BUMP_RESULT="$GITHUB_OUTPUT" ./scripts/sdk-bump.sh
 
-      # Slack: one line, only when a PR was opened/updated or the run failed. No-op nights are silent.
+      # Slack #checkr-devops as the checkr bot: one line, only when a PR was opened/updated or the
+      # run failed. No-op nights are silent.
       - name: Announce new bump PR
         id: announce
         if: success() && steps.bump.outputs.pr_url != ''
         env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }} # checkr bot
           TEXT: "New awesome bump PR: <${{ steps.bump.outputs.pr_url }}|${{ steps.bump.outputs.tag }}>"
-        run: |
-          jq -n --arg text "$TEXT" '{text: $text}' |
-            curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL"
+        run: ./scripts/slack-post.sh "$TEXT"
 
       - name: Announce failure
         # not when only the Slack post above failed: the PR itself was published
         if: failure() && steps.announce.outcome != 'failure'
         env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }} # checkr bot
           TEXT: ":red_circle: awesome sdk-bump failed: <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|run ${{ github.run_number }}>"
-        run: |
-          jq -n --arg text "$TEXT" '{text: $text}' |
-            curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL"
+        run: ./scripts/slack-post.sh "$TEXT"

@@ -88,8 +88,11 @@ GitHub setup (one time, repo admin):
 1. Settings → Actions → General:
    - Actions permissions: allow actions (at least `actions/checkout` and `actions/setup-go`).
    - Workflow permissions: tick **Allow GitHub Actions to create and approve pull requests**.
-2. Settings → Secrets and variables → Actions → new repository secret `SLACK_WEBHOOK_URL`:
-   a Slack incoming webhook for #checkr-devops. Messages, one line each, nothing on no-op runs:
+2. Settings → Secrets and variables → Actions → new repository secret `SLACK_BOT_TOKEN`: the
+   **checkr** Slack bot token (`xoxb-…`), the same token kitchensink posts with
+   (`SLACK_AUTHORIZATION` in AWS Secrets Manager, see `infrastructure-lambda-fns`). When that
+   token is rotated, update this secret too. `scripts/slack-post.sh` posts to #checkr-devops
+   (`C028EPX7UN7`) with `chat.postMessage`. Messages, one line each, nothing on no-op runs:
    - "New awesome bump PR: <tag>" when a run opens or updates the PR
    - ":red_circle: awesome sdk-bump failed: <run link>" when a run fails (incl. stale PR, exit 3)
 3. The `breaking` label exists in the repo.

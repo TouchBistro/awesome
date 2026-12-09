@@ -1,6 +1,5 @@
 // AUTO-GENERATED CODE - DO NOT EDIT
 // See instructions under /codegen/README.md
-// GENERATED ON 2026-03-04 19:41:02
 
 // Package _s3outposts provides AWS client management functions for the s3outposts
 // AWS service.

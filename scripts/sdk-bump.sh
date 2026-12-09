@@ -21,6 +21,7 @@
 #   GH_TOKEN           required when DRY_RUN=0 (gh CLI)
 #   SKIP_FETCH=1       do not fetch origin (local testing)
 #   STALE_DAYS         fail the run when the bot PR is older than this (default 14)
+#   GO_GET_RETRY_SECS  wait between go get retries (default 120; 5 tries)
 #   SDK_BUMP_RESULT    file to append `tag=...` / `pr_url=...` to when a PR was opened or updated
 #                      (not on a no-op); CI passes $GITHUB_OUTPUT and posts to Slack from it
 #
@@ -31,6 +32,7 @@ DRY_RUN=${DRY_RUN:-1}
 BASE_REF=${BASE_REF:-origin/master}
 BOT_BRANCH=${BOT_BRANCH:-bot/aws-sdk-bump}
 STALE_DAYS=${STALE_DAYS:-14}
+GO_GET_RETRY_SECS=${GO_GET_RETRY_SECS:-120}
 SDK_REPO=${SDK_REPO:-https://github.com/aws/aws-sdk-go-v2.git}
 RELEASE_FILE=codegen/.sdk-release
 SDK=github.com/aws/aws-sdk-go-v2
@@ -123,10 +125,18 @@ fi
 
 # ---- bump -------------------------------------------------------------------
 core_before=$(git show "$BASE_REF:go.mod" | awk -v m="$SDK" '$1==m {print $2}')
-{
+mods=$(
 	echo "$SDK@latest $SDK/config@latest $SDK/credentials@latest"
 	ls clients | sed "s|^_|$SDK/service/|; s|\$|@latest|"
-} | xargs go get
+)
+# A new service module is usually not on proxy.golang.org yet: the proxy fetches it on the first
+# request (often ours) and has it a minute or two later. Retry rather than fail the night.
+for attempt in 1 2 3 4 5; do
+	xargs go get <<<"$mods" && break
+	[ "$attempt" = 5 ] && { log "go get failed 5 times"; exit 1; }
+	log "go get failed (attempt $attempt; new module not on the Go proxy yet?); retrying in ${GO_GET_RETRY_SECS}s"
+	sleep "$GO_GET_RETRY_SECS"
+done
 go mod tidy
 core_after=$(awk -v m="$SDK" '$1==m {print $2}' go.mod)
 config_before=$(git show "$BASE_REF:go.mod" | awk -v m="$SDK/config" '$1==m {print $2}')

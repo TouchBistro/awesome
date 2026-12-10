@@ -69,7 +69,8 @@ make test-codegen
 regenerate, bump `go.mod` and open or update **one** PR on `bot/aws-sdk-bump`. It does not build
 or test anything itself: the PR's normal CI (lint, `build-clients`, tests) is the gate, and a red
 bot PR is not merged. Locally it is a dry run that prints the PR body; the GitHub Actions
-workflow `.github/workflows/sdk-bump.yml` runs it nightly (08:00 UTC) with `DRY_RUN=0`.
+workflow `.github/workflows/sdk-bump.yml` runs it weekly on Sunday night with `DRY_RUN=0`:
+Mon 03:00 UTC, i.e. Sun 22:00 Toronto (23:00 in summer; cron is UTC).
 
 - Compared against `codegen/.sdk-release` on `origin/master`: until the PR is merged, every run
   regenerates at the newest release and force-pushes the same branch.

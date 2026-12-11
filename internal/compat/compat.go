@@ -432,6 +432,7 @@ import (
 	_ "github.com/TouchBistro/awesome/clients/_sso"
 	_ "github.com/TouchBistro/awesome/clients/_ssoadmin"
 	_ "github.com/TouchBistro/awesome/clients/_ssooidc"
+	_ "github.com/TouchBistro/awesome/clients/_startups"
 	_ "github.com/TouchBistro/awesome/clients/_storagegateway"
 	_ "github.com/TouchBistro/awesome/clients/_sts"
 	_ "github.com/TouchBistro/awesome/clients/_supplychain"

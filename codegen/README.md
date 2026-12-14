@@ -69,7 +69,8 @@ make test-codegen
 regenerate, bump `go.mod` and open or update **one** PR on `bot/aws-sdk-bump`. It does not build
 or test anything itself: the PR's normal CI (lint, `build-clients`, tests) is the gate, and a red
 bot PR is not merged. Locally it is a dry run that prints the PR body; the GitHub Actions
-workflow `.github/workflows/sdk-bump.yml` runs it nightly (08:00 UTC) with `DRY_RUN=0`.
+workflow `.github/workflows/sdk-bump.yml` runs it weekly on Sunday night with `DRY_RUN=0`:
+Mon 03:00 UTC, i.e. Sun 22:00 Toronto (23:00 in summer; cron is UTC).
 
 - Compared against `codegen/.sdk-release` on `origin/master`: until the PR is merged, every run
   regenerates at the newest release and force-pushes the same branch.
@@ -78,6 +79,9 @@ workflow `.github/workflows/sdk-bump.yml` runs it nightly (08:00 UTC) with `DRY_
   release shows up.
 - Adding or removing a service, or a core minor-version change, writes `.circleci/tag.dat` with
   the next minor version; otherwise the release is a patch. Removed services get the `breaking` label.
+- A brand-new service module is often not on proxy.golang.org yet: the proxy fetches it on the
+  first request (usually ours) and has it a minute or two later. `go get` is tried 5 times,
+  `GO_GET_RETRY_SECS` (120) apart (~8 min). Moving the schedule would not help.
 
 The workflow pushes and opens the PR with the run's own `GITHUB_TOKEN` (commits show as
 `github-actions[bot]`); no GitHub token is stored. A push made with `GITHUB_TOKEN` does not start
